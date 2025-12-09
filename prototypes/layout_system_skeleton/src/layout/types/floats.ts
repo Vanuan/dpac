@@ -30,7 +30,7 @@ export interface ResolvedFloat extends Float {
   computedGeometry: Rect;
   // The actual exclusion zone (could be more complex than a simple rect for non-rect floats)
   exclusionZone: Rect; // Simplified for now, could be a list of LineSegments per y
-  // The frame it was placed in
+  // The frame it was placed in (or primarily influences)
   placedInFrameId: string;
   // Y-position within the page (absolute)
   computedPageY: number;

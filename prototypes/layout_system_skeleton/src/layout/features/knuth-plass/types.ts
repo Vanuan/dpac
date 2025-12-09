@@ -1,6 +1,3 @@
-/**
- * Defines internal KP-specific data structures (`KnuthPlassNode`, `KnuthPlassActiveNode`).
- */
 export interface KnuthPlassNode {
   type: "word" | "glue" | "penalty";
   width: number;

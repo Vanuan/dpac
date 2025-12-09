@@ -1,6 +1,6 @@
 import { ResolvedFloat, ExclusionSegment } from "../../types/floats";
 import { Rect, LineSegment } from "../../types/geometry";
-import { getRectLineIntersections } from "../utils/geometry"; // Will create this utility
+import { getRectLineIntersections, doRectsIntersect } from "./utils"; // Import utility functions
 
 export class FloatExclusionManager {
   private frameGeometry: Rect;
@@ -12,14 +12,12 @@ export class FloatExclusionManager {
   }
 
   setFloats(floats: ResolvedFloat[]): void {
-    this.floats = floats.filter(
-      (f) => f.placedInFrameId === "unknown_or_this_frame_id_later",
-    ); // Refine filtering
+    // Floats are already filtered for relevance to the frame by FlowEngine
+    this.floats = floats;
   }
 
-  // Returns available horizontal line segments within the frame for a given y-offset
-  getAvailableWidth(yOffset: number): LineSegment[] {
-    const frameY = this.frameGeometry.y + yOffset;
+  // Returns available horizontal line segments within the frame for a given y-offset (absolute page Y)
+  getAvailableWidth(absoluteY: number): LineSegment[] {
     let availableSegments: LineSegment[] = [
       {
         start: this.frameGeometry.x,
@@ -30,62 +28,68 @@ export class FloatExclusionManager {
     for (const float of this.floats) {
       // Check if the current y-offset overlaps with the float's vertical range
       if (
-        frameY >= float.computedGeometry.y &&
-        frameY < float.computedGeometry.y + float.computedGeometry.height
+        absoluteY >= float.computedGeometry.y &&
+        absoluteY < float.computedGeometry.y + float.computedGeometry.height
       ) {
         // Calculate intersection of the float's exclusion zone with the current horizontal line
         const floatLineSegments = getRectLineIntersections(
           float.exclusionZone,
-          frameY,
+          absoluteY,
         );
 
         let newSegments: LineSegment[] = [];
         for (const availSeg of availableSegments) {
+          let currentAvailStart = availSeg.start;
+
           for (const floatSeg of floatLineSegments) {
-            // Subtract the float segment from the available segment
+            // Case 1: Float starts inside availSeg, ends outside or at end
             if (
-              availSeg.start < floatSeg.start &&
-              availSeg.end > floatSeg.start
+              floatSeg.start > currentAvailStart &&
+              floatSeg.start < availSeg.end
             ) {
-              newSegments.push({ start: availSeg.start, end: floatSeg.start });
+              newSegments.push({
+                start: currentAvailStart,
+                end: floatSeg.start,
+              });
             }
-            if (availSeg.start < floatSeg.end && availSeg.end > floatSeg.end) {
-              newSegments.push({ start: floatSeg.end, end: availSeg.end });
-            }
-            // If floatSeg completely covers availSeg, or is fully contained, it complicates things
-            // For simplicity, this basic logic handles non-overlapping floats easily.
-            // A robust solution would use a 'sweep-line' or interval tree approach.
+            // Update currentAvailStart to be after the float segment
+            currentAvailStart = Math.max(currentAvailStart, floatSeg.end);
           }
-          // If no overlap with floatSegs, add the whole availSeg
-          if (
-            !floatLineSegments.some(
-              (fSeg) => fSeg.start < availSeg.end && fSeg.end > availSeg.start,
-            )
-          ) {
-            newSegments.push(availSeg);
+          // Case 2: Remaining part of availSeg after all floatSegs
+          if (currentAvailStart < availSeg.end) {
+            newSegments.push({ start: currentAvailStart, end: availSeg.end });
           }
         }
         availableSegments = newSegments
-          .filter((s) => s.end > s.start)
+          .filter((s) => s.end > s.start) // Remove empty segments
           .sort((a, b) => a.start - b.start);
 
-        // Merge overlapping segments after subtraction
+        // Merge overlapping segments after subtraction - this step might be redundant if subtraction logic is perfect
+        // But helpful for robustness if subtraction creates adjacent segments
         let mergedSegments: LineSegment[] = [];
         if (availableSegments.length > 0) {
-          mergedSegments.push(availableSegments[0]);
+          mergedSegments.push({ ...availableSegments[0] }); // Clone to avoid modifying original
           for (let i = 1; i < availableSegments.length; i++) {
             const lastMerged = mergedSegments[mergedSegments.length - 1];
             const current = availableSegments[i];
             if (current.start <= lastMerged.end) {
               lastMerged.end = Math.max(lastMerged.end, current.end);
             } else {
-              mergedSegments.push(current);
+              mergedSegments.push({ ...current });
             }
           }
         }
         availableSegments = mergedSegments;
       }
     }
+
+    // Ensure segments are within frame boundaries
+    availableSegments = availableSegments
+      .map((seg) => ({
+        start: Math.max(seg.start, this.frameGeometry.x),
+        end: Math.min(seg.end, this.frameGeometry.x + this.frameGeometry.width),
+      }))
+      .filter((s) => s.end > s.start);
 
     return availableSegments;
   }

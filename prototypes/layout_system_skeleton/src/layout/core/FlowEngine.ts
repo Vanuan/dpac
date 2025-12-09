@@ -1,60 +1,77 @@
-import { Composer } from "./Composer";
-import { TextShaper } from "./TextShaper";
-import { LineBreaker } from "./LineBreaker";
 import {
   Frame,
   FlowRegion,
+  PolygonRegion,
   FrameLayoutResult,
   ContentUnit,
 } from "../types/layout";
 import { Paragraph } from "../types/content";
-import { PlacedLine, GlyphRun } from "../types/typography";
-import { ResolvedFloat, Float } from "../types/floats";
-import { FloatExclusionManager } from "../features/floats/FloatExclusionManager";
+import { ResolvedFloat } from "../types/floats";
+import { RectangularCompositionEngine } from "../composition/RectangularCompositionEngine";
+import { PolygonCompositionEngine } from "../composition/PolygonCompositionEngine";
+import { doRectsIntersect } from "../features/floats/utils";
+import { DiagnosticsReporter } from "./DiagnosticsReporter";
 
+/**
+ * FlowEngine acts as a dispatcher, orchestrating text flow across multiple frames
+ * and delegating the actual layout for each frame to specialized composition engines.
+ */
 export class FlowEngine {
   private ctx: CanvasRenderingContext2D;
-  private shaper: TextShaper;
-  private breaker: LineBreaker;
+  private rectangularEngine: RectangularCompositionEngine;
+  private polygonEngine: PolygonCompositionEngine;
+  private reporter: DiagnosticsReporter;
 
-  constructor(ctx: CanvasRenderingContext2D) {
+  constructor(ctx: CanvasRenderingContext2D, reporter: DiagnosticsReporter) {
     this.ctx = ctx;
-    this.shaper = new TextShaper(ctx);
-    this.breaker = new LineBreaker(ctx);
+    this.reporter = reporter;
+    this.rectangularEngine = new RectangularCompositionEngine(ctx, reporter); // NEW: Pass reporter
+    this.polygonEngine = new PolygonCompositionEngine(ctx, reporter); // NEW: Pass reporter
   }
 
-  // Orchestrates threading text and placing floats across multiple frames
+  /**
+   * Orchestrates threading text and placing floats across multiple frames on a page.
+   * Dispatches layout for each frame to the appropriate composition engine.
+   */
   threadFrames(
-    contentUnits: ContentUnit[], // All content for the current page
+    contentUnits: ContentUnit[], // All content for the current page (from composer's cursor onward)
     frames: Frame[], // All frames on the page (flow-regions, static, etc.)
-    pageFloats: Float[], // All floats defined for this page
-  ): { frameResults: FrameLayoutResult[]; unresolvedFloats: Float[] } {
+    resolvedFloatsOnPage: ResolvedFloat[], // All floats for this page, with their resolved positions
+  ): { frameResults: FrameLayoutResult[]; unresolvedFloats: ResolvedFloat[] } {
     const frameResults: FrameLayoutResult[] = [];
     let remainingUnits = [...contentUnits];
-    let resolvedFloats: ResolvedFloat[] = []; // Floats that have found a place
-    let unresolvedFloats = [...pageFloats]; // Floats yet to be placed
+    let unresolvedFloatsAccumulator: ResolvedFloat[] = [
+      ...resolvedFloatsOnPage,
+    ];
 
     // Filter for flow regions and sort by threading order (implicit by input order for now)
     const flowRegions = frames.filter(
-      (f) => f.type === "flow-region",
-    ) as FlowRegion[];
+      (f) => f.type === "flow-region" || f.type === "polygon-region",
+    );
 
     for (let i = 0; i < flowRegions.length; i++) {
       const frame = flowRegions[i];
+
+      // Filter floats to only include those relevant to the current frame for exclusion
+      const floatsRelevantToFrame = resolvedFloatsOnPage.filter(
+        (f) =>
+          f.placedInFrameId === frame.id ||
+          doRectsIntersect(f.exclusionZone, frame.geometry),
+      );
+
       const frameLayoutResult = this.layoutIntoFrame(
         remainingUnits,
         frame,
-        unresolvedFloats, // Pass all unresolved floats to attempt placement
-        resolvedFloats,
+        floatsRelevantToFrame,
       );
       frameResults.push(frameLayoutResult);
       remainingUnits = frameLayoutResult.overflow;
 
-      // Update resolved and unresolved floats based on this frame's placement attempts
-      // (Simplified: in real, FloatPlacementEngine would return this)
-      resolvedFloats = [...resolvedFloats, ...frameLayoutResult.placedFloats];
-      unresolvedFloats = unresolvedFloats.filter(
-        (f) => !frameLayoutResult.placedFloats.some((pf) => pf.id === f.id),
+      // Update unresolved floats: mark floats as 'handled' if they were passed to a frame's layout.
+      // This is a simplified approach; a more robust system would track which floats were
+      // actually considered for exclusion and placement in each engine.
+      unresolvedFloatsAccumulator = unresolvedFloatsAccumulator.filter(
+        (f) => !floatsRelevantToFrame.some((pf) => pf.id === f.id),
       );
 
       if (remainingUnits.length === 0) {
@@ -62,70 +79,64 @@ export class FlowEngine {
       }
     }
 
-    return { frameResults, unresolvedFloats };
+    return {
+      frameResults,
+      unresolvedFloats: unresolvedFloatsAccumulator,
+    };
   }
 
-  // Lays out content into a single frame
+  /**
+   * Dispatches the layout of content into a single frame to the appropriate
+   * composition engine based on the frame's type and configuration.
+   */
   private layoutIntoFrame(
     contentUnits: ContentUnit[],
-    frame: FlowRegion,
-    unresolvedFloats: Float[],
-    alreadyResolvedFloats: ResolvedFloat[],
+    frame: Frame, // Now accepts generic Frame
+    resolvedFloatsForFrame: ResolvedFloat[],
   ): FrameLayoutResult {
-    const placedLines: PlacedLine[] = [];
-    const placedFloatsInFrame: ResolvedFloat[] = [];
-    let remainingUnitsForNextFrame: ContentUnit[] = [];
-    let currentContentIndex = 0; // Tracks which content units have been processed
+    // Determine which composition engine to use
+    let engine: RectangularCompositionEngine | PolygonCompositionEngine;
 
-    // 1. Initialize FloatExclusionManager for this frame
-    const floatExclusionManager = new FloatExclusionManager(frame.geometry);
-    // Combine already resolved floats and try to place relevant unresolved floats
-    // (Actual float placement is iterative and complex, this is a simplified stub)
-    const allFloatsForThisFrame: ResolvedFloat[] = [
-      ...alreadyResolvedFloats /* ...newly_placed_floats_in_this_frame */,
-    ];
-    floatExclusionManager.setFloats(allFloatsForThisFrame);
-
-    // 2. Iterate through content units (paragraphs for now)
-    while (currentContentIndex < contentUnits.length) {
-      const unit = contentUnits[currentContentIndex];
-
-      if (unit.type === "paragraph") {
-        // Check type guards later
-        const paragraph = unit as Paragraph;
-        const glyphRuns = this.shaper.shape(paragraph.text, paragraph.style);
-
-        // Break paragraph using the LineBreaker, which queries the FloatExclusionManager
-        const breakResult = this.breaker.breakParagraph(
-          glyphRuns,
-          (yOffset: number) => floatExclusionManager.getAvailableWidth(yOffset),
-          frame.geometry.height -
-            placedLines.length * paragraph.style.lineHeight, // Remaining frame height
-          paragraph.id,
+    // Dispatch logic based on frame type or explicit hint
+    if (
+      frame.compositionEngine === "polygon" ||
+      frame.type === "polygon-region" ||
+      frame.polygonGeometry
+    ) {
+      engine = this.polygonEngine;
+      if (frame.type !== "polygon-region" || !frame.polygonGeometry) {
+        this.reporter.warn(
+          `Frame ${frame.id} configured for polygon engine but is not of type 'polygon-region' or missing 'polygonGeometry'. Attempting polygon layout.`,
+          {
+            module: "FlowEngine",
+            functionName: "layoutIntoFrame",
+            context: { frameId: frame.id },
+          },
         );
-
-        placedLines.push(...breakResult.lines);
-
-        if (breakResult.remainingRuns.length > 0) {
-          // Paragraph overflowed this frame. Create a new paragraph unit for overflow
-          const overflowText = breakResult.remainingRuns
-            .map((r) => r.text)
-            .join(" ");
-          remainingUnitsForNextFrame.push({ ...paragraph, text: overflowText });
-          remainingUnitsForNextFrame.push(
-            ...contentUnits.slice(currentContentIndex + 1),
-          );
-          break; // Frame is full or paragraph cannot fit
-        }
       }
-      currentContentIndex++;
+      return engine.layout(
+        contentUnits,
+        frame as PolygonRegion,
+        resolvedFloatsForFrame,
+      ); // Cast to PolygonRegion
+    } else {
+      // Default to rectangular for 'flow-region' or if no specific polygon config
+      engine = this.rectangularEngine;
+      if (frame.type !== "flow-region") {
+        this.reporter.warn(
+          `Frame ${frame.id} is of type '${frame.type}' but falling back to rectangular layout.`,
+          {
+            module: "FlowEngine",
+            functionName: "layoutIntoFrame",
+            context: { frameId: frame.id },
+          },
+        );
+      }
+      return engine.layout(
+        contentUnits,
+        frame as FlowRegion,
+        resolvedFloatsForFrame,
+      ); // Cast to FlowRegion
     }
-
-    return {
-      frameId: frame.id,
-      placedLines: placedLines,
-      overflow: remainingUnitsForNextFrame,
-      placedFloats: placedFloatsInFrame, // Need to implement actual float placement
-    };
   }
 }

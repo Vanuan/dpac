@@ -6,7 +6,6 @@
  *   **Hyphenation:**
  *   Penalties for lines ending with hyphens (especially consecutive ones).
  *   Penalties for starting a line with a hyphen.
- *   **Consecutive Bad Lines:** Penalties for multiple lines in a row with high badness or similar justification issues ("rivers").
  *   **User Preferences:
  *   Potentially expose parameters for `tolerance` (how much stretch/shrink is allowed before infinity badness).
  */

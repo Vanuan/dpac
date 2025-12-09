@@ -2,7 +2,12 @@
 
 import { Rect, Point, LineSegment } from "../types/geometry";
 
-// Basic utility functions (might overlap with float utils, consolidate later)
+// This file now primarily contains type definitions for geometry.
+// Utility functions for geometry-related operations (like intersection checks)
+// are placed closer to where they are primarily used, e.g., in features/floats/utils.ts,
+// to maintain clear architectural boundaries for features.
+// If generic, widely-used geometry functions become necessary outside of specific features,
+// they can be added here.
 
-export { getRectLineIntersections, doRectsIntersect }; // Import from features/floats/utils.ts
-// Add other geometry helpers here
+// Exporting types for convenience:
+export type { Rect, Point, LineSegment };

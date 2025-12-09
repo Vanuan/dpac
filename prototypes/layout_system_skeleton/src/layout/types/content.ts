@@ -10,6 +10,7 @@ export interface TextStyle {
 
 export interface Paragraph {
   id: string;
+  type: "paragraph"; // Added type property
   text: string;
   style: TextStyle;
   // Potentially add metadata for floats, e.g., 'floatAnchorId'

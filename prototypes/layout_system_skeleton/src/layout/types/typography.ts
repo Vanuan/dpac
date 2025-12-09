@@ -17,7 +17,7 @@ export interface GlyphRun {
   spaceWidth: number; // Width of a single space
   font: string;
   fontSize: number;
-  lineHeight: number;
+  lineHeight: number; // Line height for the paragraph this run belongs to
   // Additional properties for complex scripts (e.g., direction, script)
 }
 
@@ -30,7 +30,7 @@ export interface PlacedLine {
   runs: GlyphRun[]; // Glyphs placed on this line
   width: number; // Actual width of the content on the line
   y: number; // Y-position relative to frame top
-  xOffset: number; // X-offset for placement (e.g., for justification)
+  xOffset: number; // X-offset for placement (e.g., for justification, or first segment start)
   paraId: string; // ID of the paragraph this line belongs to
 }
 

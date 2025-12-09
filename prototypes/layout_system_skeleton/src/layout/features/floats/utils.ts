@@ -3,6 +3,7 @@ import { Rect, LineSegment, Point } from "../../types/geometry";
 // Utility function to get intersections of a rectangle with a horizontal line
 export function getRectLineIntersections(rect: Rect, y: number): LineSegment[] {
   if (y < rect.y || y >= rect.y + rect.height) {
+    // Use >= rect.y + rect.height to be inclusive of the top edge but exclusive of bottom
     return []; // No intersection
   }
   return [{ start: rect.x, end: rect.x + rect.width }];
